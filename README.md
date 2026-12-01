@@ -10,6 +10,9 @@ A VPC egress filter for AI agents. Data exfiltration prevention, in the network 
 
 - Any host not in [allowlist.yaml](allowlist.yaml). It gets a 403 and is never dialed. Matching is exact and case insensitive, so subdomains are not implied.
 - Ports other than 80 (HTTP) and 443 (HTTPS via `CONNECT`).
+- An allowed name that resolves to a non-public address (private, loopback, link local such as cloud
+  metadata, unspecified, reserved). The address is checked as it is dialed, which also covers DNS rebinding.
+  There is no opt-out, so hosts reached over private IPs do not work.
 - Everything, if the allow list is missing, empty or malformed (startup fails) or the audit log cannot be written.
 
 Every attempt is logged as one JSON line to `audit.log` and stdout:
@@ -19,8 +22,11 @@ Every attempt is logged as one JSON line to `audit.log` and stdout:
 
 - Data sent *to* an allowed host, such as a push to an attacker's GitHub repo or a call with an attacker's API key.
 - Anything inside HTTPS. TLS is not decrypted, so `path` is empty for `CONNECT`, and the TLS server name is not checked.
-- Traffic that skips the proxy. Your network must deny all other egress, including DNS to outside resolvers.
-- An allowed name that resolves to a private IP. Resolved addresses are not checked.
+- Traffic that skips the proxy. Your network must deny all other egress.
+- DNS leaks. A resolver that answers public names, including the one built into a VPC or cluster, can
+  carry data out inside lookups.
+
+Plain HTTP protocol upgrades (such as `ws://`) are not forwarded.
 
 There is no client authentication, so never expose the proxy to the internet.
 
