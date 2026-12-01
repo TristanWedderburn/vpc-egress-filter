@@ -17,6 +17,7 @@ A VPC egress filter for AI agents. Data exfiltration prevention, in the network 
 
 Every attempt is logged as one JSON line to `audit.log` and stdout:
 `time`, `host`, `path`, `method`, `allowed`, `reason`.
+A request that passes the allow list but resolves to a non-public address gets a second line with `allowed: false`.
 
 **What it does not block:**
 
@@ -50,13 +51,18 @@ sh scripts/demo.sh
 
 ## Deploy with Terraform (AWS)
 
-Creates a VPC, ECS Fargate service, internal ALB on 8080, ECR repo and CloudWatch Logs.
-Agent subnets have no internet route. **This costs money** (NAT gateway, ALB, Fargate).
+Creates a VPC, ECS Fargate service, internal Network Load Balancer (TCP 8080), ECR repo and CloudWatch Logs.
+**This costs money** (NAT gateway, NLB, Fargate).
 
-> **Known limit:** an ALB is an HTTP load balancer and is not expected to carry `CONNECT`, so HTTPS
-> through the ALB is not expected to work. Plain HTTP proxying through it is untested.
-> Before real use, replace it with a Network Load Balancer (TCP 8080).
-> This stack has passed `terraform validate` only. It has not been applied.
+> **Status:** this stack has passed `terraform validate` only. It has not been applied, so HTTPS through
+> the NLB is untested.
+>
+> **DNS gap:** agent subnets have no internet route, but they can still use the VPC's built-in DNS resolver
+> to look up public names, which can leak data. Security groups do not filter it. Close this before relying
+> on the stack, for example with Route 53 Resolver DNS Firewall. Its rules apply to a whole VPC, so they must
+> still let the proxy resolve its allowed hosts and the AWS services it uses.
+>
+> The NLB drops TCP connections that are idle for 350 seconds by default.
 
 Run from the repo root with AWS credentials set. Review each plan before approving it.
 
