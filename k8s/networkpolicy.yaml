@@ -1,0 +1,34 @@
+# Example. Pods labelled egress=filtered may reach only the proxy and cluster
+# DNS. This works only if your network plugin enforces NetworkPolicy. Policies
+# are additive, so another policy that selects the same pods can widen access.
+# DNS stays open and can itself be used to leak data.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agents-egress-via-filter
+spec:
+  podSelector:
+    matchLabels:
+      egress: filtered
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: vpc-egress-filter
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

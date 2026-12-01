@@ -1,0 +1,7 @@
+# Exact host names. No wildcards, ports or URLs. Everything else is blocked.
+allowed_hosts:
+  - github.com
+  - api.github.com
+  - raw.githubusercontent.com
+  - api.anthropic.com
+  - api.openai.com

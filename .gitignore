@@ -1,0 +1,10 @@
+audit.log
+/vpc-egress-filter
+
+# Terraform state and variable files can hold secrets.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan
+.DS_Store

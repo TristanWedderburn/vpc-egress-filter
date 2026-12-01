@@ -1,0 +1,71 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vpc-egress-filter
+  labels:
+    app: vpc-egress-filter
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: vpc-egress-filter
+  template:
+    metadata:
+      labels:
+        app: vpc-egress-filter
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: proxy
+          # Replace with the image you pushed to your registry.
+          image: REGISTRY/vpc-egress-filter:v1
+          ports:
+            - name: proxy
+              containerPort: 8080
+          env:
+            - name: ALLOWLIST_PATH
+              value: /etc/egress/allowlist.yaml
+            - name: AUDIT_LOG_PATH
+              value: /var/log/egress/audit.log
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: proxy
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: proxy
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: allowlist
+              mountPath: /etc/egress
+              readOnly: true
+            - name: audit
+              mountPath: /var/log/egress
+      volumes:
+        - name: allowlist
+          configMap:
+            name: egress-allowlist
+        # The file copy of the audit log is lost with the pod. The same records
+        # go to stdout, so collect them from there.
+        - name: audit
+          emptyDir:
+            sizeLimit: 1Gi

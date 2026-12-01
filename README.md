@@ -1,0 +1,93 @@
+# vpc-egress-filter
+
+A VPC egress filter for AI agents. Data exfiltration prevention, in the network path.
+
+**Problem:** an agent that is prompt-injected or buggy can send your data to any server it can reach.
+
+**Fix:** a small forward proxy in Go (stdlib only) with one allow list and deny by default.
+
+## What it blocks
+
+- Any host not in [allowlist.yaml](allowlist.yaml). It gets a 403 and is never dialed. Matching is exact and case insensitive, so subdomains are not implied.
+- Ports other than 80 (HTTP) and 443 (HTTPS via `CONNECT`).
+- Everything, if the allow list is missing, empty or malformed (startup fails) or the audit log cannot be written.
+
+Every attempt is logged as one JSON line to `audit.log` and stdout:
+`time`, `host`, `path`, `method`, `allowed`, `reason`.
+
+**What it does not block:**
+
+- Data sent *to* an allowed host, such as a push to an attacker's GitHub repo or a call with an attacker's API key.
+- Anything inside HTTPS. TLS is not decrypted, so `path` is empty for `CONNECT`, and the TLS server name is not checked.
+- Traffic that skips the proxy. Your network must deny all other egress, including DNS to outside resolvers.
+- An allowed name that resolves to a private IP. Resolved addresses are not checked.
+
+There is no client authentication, so never expose the proxy to the internet.
+
+## Run locally
+
+```sh
+go run .
+```
+
+It listens on `:8080` (all interfaces). To keep it local: `LISTEN_ADDR=127.0.0.1:8080 go run .`
+Other settings: `ALLOWLIST_PATH`, `AUDIT_LOG_PATH`. Restart after editing the allow list.
+Point clients at it with `HTTPS_PROXY=http://localhost:8080` and `HTTP_PROXY=http://localhost:8080`.
+
+## Demo
+
+With the proxy running, in a second terminal (3 allowed and 3 blocked hosts, needs internet and curl):
+
+```sh
+sh scripts/demo.sh
+```
+
+## Deploy with Terraform (AWS)
+
+Creates a VPC, ECS Fargate service, internal ALB on 8080, ECR repo and CloudWatch Logs.
+Agent subnets have no internet route. **This costs money** (NAT gateway, ALB, Fargate).
+
+> **Known limit:** an ALB is an HTTP load balancer and is not expected to carry `CONNECT`, so HTTPS
+> through the ALB is not expected to work. Plain HTTP proxying through it is untested.
+> Before real use, replace it with a Network Load Balancer (TCP 8080).
+> This stack has passed `terraform validate` only. It has not been applied.
+
+Run from the repo root with AWS credentials set. Review each plan before approving it.
+
+```sh
+terraform -chdir=terraform init
+terraform -chdir=terraform apply -target=aws_ecr_repository.proxy
+REPO=$(terraform -chdir=terraform output -raw ecr_repository_url)
+aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin "${REPO%%/*}"
+docker build --platform linux/amd64 -t "$REPO:v1" .
+docker push "$REPO:v1"
+terraform -chdir=terraform apply
+```
+
+The image includes `allowlist.yaml`. To change it, rebuild with a new tag and set `-var image_tag=...`.
+Remove everything with `terraform -chdir=terraform destroy` (empty the ECR repo first).
+
+## Deploy with Kubernetes
+
+Use this **only if your app already runs in Kubernetes**. Do not start a cluster just for this.
+
+1. Build and push the image to your registry, then set `image:` in [k8s/deployment.yaml](k8s/deployment.yaml).
+2. Run `kubectl apply -n YOUR_NAMESPACE -f k8s/`
+3. On agent pods, set the label `egress: filtered` and set `HTTP_PROXY` and `HTTPS_PROXY` to `http://vpc-egress-filter:8080`.
+
+The [NetworkPolicy](k8s/networkpolicy.yaml) is an example. It needs a network plugin that enforces it.
+After editing the ConfigMap, run `kubectl rollout restart deployment/vpc-egress-filter -n YOUR_NAMESPACE`.
+
+## Testing
+
+```sh
+gofmt -l .
+go vet ./...
+go test ./...
+```
+
+`gofmt -l .` should print nothing. Tests use local servers and do not need the internet.
+
+## License
+
+[MIT](LICENSE)
