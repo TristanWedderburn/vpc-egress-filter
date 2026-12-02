@@ -101,7 +101,7 @@ go vet ./...
 go test ./...
 ```
 
-`gofmt -l .` should print nothing. Tests use local servers and do not need the internet.
+Needs Go 1.27.4 or newer. An older Go downloads the right version on its own. `gofmt -l .` should print nothing. Tests use local servers and do not need the internet.
 
 ## License
 
