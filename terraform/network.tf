@@ -1,7 +1,10 @@
 # Three subnet tiers:
 #   public   NAT gateway only
-#   private  internal ALB and proxy tasks, with a route out through NAT
+#   private  internal NLB and proxy tasks, with a route out through NAT
 #   isolated agents, with no route to the internet
+#
+# Security groups do not filter the VPC's DNS resolver, so dns.tf adds DNS
+# Firewall to cover that path.
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr
   enable_dns_support   = true
@@ -98,16 +101,17 @@ resource "aws_route_table_association" "isolated" {
   route_table_id = aws_route_table.isolated.id
 }
 
-# Attach this group to agent workloads. Its only egress is to the proxy ALB.
+# Attach this group to agent workloads. Its only egress rule points at the proxy NLB.
 resource "aws_security_group" "client" {
   name        = "${var.name}-client"
   description = "Agent workloads that use the egress filter"
   vpc_id      = aws_vpc.main.id
 }
 
-resource "aws_security_group" "alb" {
-  name        = "${var.name}-alb"
-  description = "Internal ALB for the egress filter"
+# This must be attached when the NLB is created. It cannot be added later.
+resource "aws_security_group" "lb" {
+  name        = "${var.name}-lb"
+  description = "Internal NLB for the egress filter"
   vpc_id      = aws_vpc.main.id
 }
 
@@ -117,33 +121,33 @@ resource "aws_security_group" "task" {
   vpc_id      = aws_vpc.main.id
 }
 
-resource "aws_vpc_security_group_egress_rule" "client_to_alb" {
+resource "aws_vpc_security_group_egress_rule" "client_to_lb" {
   security_group_id            = aws_security_group.client.id
-  referenced_security_group_id = aws_security_group.alb.id
+  referenced_security_group_id = aws_security_group.lb.id
   ip_protocol                  = "tcp"
   from_port                    = 8080
   to_port                      = 8080
 }
 
-resource "aws_vpc_security_group_ingress_rule" "alb_from_client" {
-  security_group_id            = aws_security_group.alb.id
+resource "aws_vpc_security_group_ingress_rule" "lb_from_client" {
+  security_group_id            = aws_security_group.lb.id
   referenced_security_group_id = aws_security_group.client.id
   ip_protocol                  = "tcp"
   from_port                    = 8080
   to_port                      = 8080
 }
 
-resource "aws_vpc_security_group_egress_rule" "alb_to_task" {
-  security_group_id            = aws_security_group.alb.id
+resource "aws_vpc_security_group_egress_rule" "lb_to_task" {
+  security_group_id            = aws_security_group.lb.id
   referenced_security_group_id = aws_security_group.task.id
   ip_protocol                  = "tcp"
   from_port                    = 8080
   to_port                      = 8080
 }
 
-resource "aws_vpc_security_group_ingress_rule" "task_from_alb" {
+resource "aws_vpc_security_group_ingress_rule" "task_from_lb" {
   security_group_id            = aws_security_group.task.id
-  referenced_security_group_id = aws_security_group.alb.id
+  referenced_security_group_id = aws_security_group.lb.id
   ip_protocol                  = "tcp"
   from_port                    = 8080
   to_port                      = 8080

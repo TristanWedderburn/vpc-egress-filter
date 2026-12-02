@@ -67,35 +67,37 @@ resource "aws_ecs_task_definition" "proxy" {
   }])
 }
 
-# An ALB is an HTTP load balancer and is not expected to carry the CONNECT
-# method that HTTPS proxying needs. See "Known limit" in the README.
+# A Network Load Balancer passes TCP through, so the proxy receives CONNECT
+# itself. An HTTP load balancer would sit in the middle of that exchange.
 resource "aws_lb" "proxy" {
-  name                       = var.name
-  internal                   = true
-  load_balancer_type         = "application"
-  security_groups            = [aws_security_group.alb.id]
-  subnets                    = aws_subnet.private[*].id
-  drop_invalid_header_fields = true
+  name                             = var.name
+  internal                         = true
+  load_balancer_type               = "network"
+  security_groups                  = [aws_security_group.lb.id]
+  subnets                          = aws_subnet.private[*].id
+  enable_cross_zone_load_balancing = true
 }
 
 resource "aws_lb_target_group" "proxy" {
   name                 = var.name
   port                 = 8080
-  protocol             = "HTTP"
+  protocol             = "TCP"
   target_type          = "ip"
   vpc_id               = aws_vpc.main.id
   deregistration_delay = 30
+  preserve_client_ip   = "false"
 
   health_check {
-    path    = "/healthz"
-    matcher = "200"
+    protocol = "HTTP"
+    path     = "/healthz"
+    matcher  = "200"
   }
 }
 
 resource "aws_lb_listener" "proxy" {
   load_balancer_arn = aws_lb.proxy.arn
   port              = 8080
-  protocol          = "HTTP"
+  protocol          = "TCP"
 
   default_action {
     type             = "forward"
