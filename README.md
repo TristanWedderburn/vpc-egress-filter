@@ -57,10 +57,13 @@ Creates a VPC, ECS Fargate service, internal Network Load Balancer (TCP 8080), E
 > **Status:** this stack has passed `terraform validate` only. It has not been applied, so HTTPS through
 > the NLB is untested.
 >
-> **DNS gap:** agent subnets have no internet route, but they can still use the VPC's built-in DNS resolver
-> to look up public names, which can leak data. Security groups do not filter it. Close this before relying
-> on the stack, for example with Route 53 Resolver DNS Firewall. Its rules apply to a whole VPC, so they must
-> still let the proxy resolve its allowed hosts and the AWS services it uses.
+> **DNS:** agent subnets have no internet route, but the VPC's built-in DNS resolver answers public names, and
+> security groups do not filter it. The stack adds Route 53 Resolver DNS Firewall ([terraform/dns.tf](terraform/dns.tf)).
+> It allows only the hosts in `allowlist.yaml` (exact names, no subdomains) plus the AWS names the proxy needs
+> (ECR, S3, CloudWatch Logs, the NLB), and answers NXDOMAIN for everything else. It applies to the whole VPC, so
+> do not run other workloads there. After editing `allowlist.yaml`, run `terraform apply` as well as redeploying.
+> Untested in AWS: if tasks fail to start, a needed name is probably blocked. Turn on Resolver query logging to
+> see which.
 >
 > The NLB drops TCP connections that are idle for 350 seconds by default.
 

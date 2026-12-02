@@ -3,9 +3,8 @@
 #   private  internal NLB and proxy tasks, with a route out through NAT
 #   isolated agents, with no route to the internet
 #
-# Isolated subnets can still query the VPC's built-in DNS resolver, which
-# resolves public names. Security groups do not filter that path, so data can
-# leak through DNS. This stack does not close it.
+# Security groups do not filter the VPC's DNS resolver, so dns.tf adds DNS
+# Firewall to cover that path.
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr
   enable_dns_support   = true
