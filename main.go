@@ -86,7 +86,7 @@ func normalizeHost(host string) (string, bool) {
 // Blank lines and # comments are ignored. Anything else is an error, and so is
 // a missing or empty list, so that a bad file stops startup.
 func LoadAllowList(path string) (AllowList, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // the operator chooses this path
 	if err != nil {
 		return nil, fmt.Errorf("open allow list: %w", err)
 	}
@@ -454,7 +454,7 @@ func run() error {
 		return err
 	}
 	auditPath := env("AUDIT_LOG_PATH", "audit.log")
-	auditFile, err := os.OpenFile(auditPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	auditFile, err := os.OpenFile(auditPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // the operator chooses this path
 	if err != nil {
 		return fmt.Errorf("open audit log: %w", err)
 	}

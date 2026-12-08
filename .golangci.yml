@@ -1,0 +1,23 @@
+version: "2"
+
+linters:
+  # standard = errcheck, govet, ineffassign, staticcheck, unused
+  default: standard
+  enable:
+    - bodyclose # unclosed HTTP response bodies
+    - gosec # common security mistakes
+  exclusions:
+    # Allows the usual Go habit of ignoring errors from Close.
+    presets:
+      - std-error-handling
+    rules:
+      # Tests use throwaway local servers and connections.
+      - path: _test\.go
+        linters:
+          - errcheck
+          - bodyclose
+          - gosec
+
+formatters:
+  enable:
+    - gofmt

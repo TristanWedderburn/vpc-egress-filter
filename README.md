@@ -99,7 +99,13 @@ After editing the ConfigMap, run `kubectl rollout restart deployment/vpc-egress-
 gofmt -l .
 go vet ./...
 go test ./...
+go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 ```
+
+The last two are the linter ([.golangci.yml](.golangci.yml)) and the known-vulnerability scanner. The first run
+downloads them. [CI](.github/workflows/ci.yml) runs all of these on every pull request, plus Terraform
+validation and a Docker build. If `govulncheck` reports a Go standard library issue, raise the `go` version in `go.mod`.
 
 Needs Go 1.27.4 or newer. An older Go downloads the right version on its own. `gofmt -l .` should print nothing. Tests use local servers and do not need the internet.
 
