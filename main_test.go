@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -28,6 +29,11 @@ func proxyClient(t *testing.T, p *Proxy) (*http.Client, *httptest.Server) {
 		t.Fatal(err)
 	}
 	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u)}}, srv
+}
+
+// allowLocal lets p reach local test servers, which the real dialer refuses.
+func allowLocal(p *Proxy) {
+	p.dial = (&net.Dialer{}).DialContext
 }
 
 // countDials makes every dial by p fail and returns the number of attempts.
@@ -69,6 +75,7 @@ func TestAllowedHostIsProxied(t *testing.T) {
 	var audit bytes.Buffer
 	p := NewProxy(AllowList{u.Hostname(): {}}, &audit)
 	p.httpPort = u.Port()
+	allowLocal(p)
 	client, _ := proxyClient(t, p)
 
 	resp, err := client.Get(upstream.URL + "/healthz?token=secret")
@@ -110,6 +117,7 @@ func TestAllowedConnectTunnels(t *testing.T) {
 
 	p := NewProxy(AllowList{u.Hostname(): {}}, io.Discard)
 	p.connectPort = u.Port()
+	allowLocal(p)
 	_, srv := proxyClient(t, p)
 
 	proxyURL, _ := url.Parse(srv.URL)
@@ -150,6 +158,7 @@ func TestBlockedHostIsNeverDialed(t *testing.T) {
 		"gist.github.com:443",
 		"140.82.112.3:443",
 		"github.com:22",
+		"github.com..:443",
 	} {
 		_, _, resp := connect(t, srv.URL, target)
 		if resp.StatusCode != http.StatusForbidden {
@@ -157,11 +166,14 @@ func TestBlockedHostIsNeverDialed(t *testing.T) {
 		}
 	}
 
+	if !strings.Contains(audit.String(), `"reason":"port not allowed: 22"`) {
+		t.Errorf("audit does not name the blocked port:\n%s", audit.String())
+	}
 	if n := dials.Load(); n != 0 {
 		t.Errorf("blocked requests caused %d dials, want 0", n)
 	}
-	if n := strings.Count(audit.String(), `"allowed":false`); n != 6 {
-		t.Errorf("audit has %d blocked entries, want 6:\n%s", n, audit.String())
+	if n := strings.Count(audit.String(), `"allowed":false`); n != 7 {
+		t.Errorf("audit has %d blocked entries, want 7:\n%s", n, audit.String())
 	}
 }
 
@@ -219,6 +231,13 @@ func TestMissingOrBadAllowListFailsClosed(t *testing.T) {
 		"url":          "allowed_hosts:\n  - https://github.com\n",
 		"no key":       "- github.com\n",
 		"unknown key":  "allowed_hosts:\n  - github.com\nmode: permissive\n",
+		"joined hash":  "allowed_hosts:\n  - github.com#evil.example\n",
+		"comma":        "allowed_hosts:\n  - github.com,gitlab.com\n",
+		"leading dot":  "allowed_hosts:\n  - .github.com\n",
+		"two dots":     "allowed_hosts:\n  - github.com..\n",
+		"braces":       "allowed_hosts:\n  - \"{host}\"\n",
+		"bare braces":  "allowed_hosts:\n  - {host}\n",
+		"hyphen label": "allowed_hosts:\n  - -github.com\n",
 	} {
 		path := filepath.Join(dir, "allowlist.yaml")
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -227,6 +246,140 @@ func TestMissingOrBadAllowListFailsClosed(t *testing.T) {
 		if list, err := LoadAllowList(path); err == nil || list != nil {
 			t.Errorf("%s: list = %v, err = %v", name, list, err)
 		}
+	}
+}
+
+func TestAllowListInlineComment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "allowlist.yaml")
+	content := "# top\nallowed_hosts: # key\n  - github.com # inline\n  - API.GitHub.com.\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := LoadAllowList(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || !list.Allowed("github.com") || !list.Allowed("api.github.com") {
+		t.Errorf("list = %v", list)
+	}
+}
+
+func TestPublicAddress(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"140.82.112.3": true, "8.8.8.8": true, "2606:50c0:8000::154": true,
+		"127.0.0.1": false, "10.0.0.1": false, "172.16.0.1": false,
+		"192.168.1.1": false, "169.254.169.254": false, "169.254.170.2": false,
+		"100.64.0.1": false, "100.100.100.200": false, "0.0.0.0": false,
+		"0.1.2.3": false, "192.0.0.8": false, "198.18.0.1": false,
+		"224.0.0.1": false, "240.0.0.1": false, "255.255.255.255": false,
+		"::": false, "::1": false, "fe80::1": false, "fe80::1%en0": false,
+		"fc00::1": false, "fd00:ec2::254": false, "ff02::1": false,
+		"::ffff:127.0.0.1": false, "::ffff:10.0.0.1": false,
+		"64:ff9b::a00:1": false, "2002:a00:1::1": false, "2001:0:1::1": false,
+	} {
+		if got := publicAddress(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("publicAddress(%s) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+// This test keeps the real dialer. The host names are allowed, so only the
+// address check can stop these requests.
+func TestAllowedNameWithPrivateAddressIsNeverConnected(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	upstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			hits.Add(1)
+		}
+	}
+	upstream.Start()
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+
+	// localhost shows that the check applies to the result of a name lookup.
+	for _, host := range []string{"127.0.0.1", "localhost"} {
+		var audit bytes.Buffer
+		p := NewProxy(AllowList{host: {}}, &audit)
+		p.httpPort, p.connectPort = u.Port(), u.Port()
+		client, srv := proxyClient(t, p)
+		target := net.JoinHostPort(host, u.Port())
+
+		resp, err := client.Get("http://" + target + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("GET %s status = %d, want 403", target, resp.StatusCode)
+		}
+		if _, _, resp := connect(t, srv.URL, target); resp.StatusCode != http.StatusForbidden {
+			t.Errorf("CONNECT %s status = %d, want 403", target, resp.StatusCode)
+		}
+
+		want := `"allowed":false,"reason":"destination resolves to a non-public address"`
+		if n := strings.Count(audit.String(), want); n != 2 {
+			t.Errorf("%s: %d denial records, want 2:\n%s", host, n, audit.String())
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("private upstream got %d connections, want 0", n)
+	}
+}
+
+func TestProtocolUpgradeIsNotForwarded(t *testing.T) {
+	var offered atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		offered.Store(r.Header.Get("Upgrade"))
+		// Try to switch protocols even though nothing was offered.
+		w.Header().Set("Connection", "Upgrade")
+		w.Header().Set("Upgrade", "websocket")
+		w.WriteHeader(http.StatusSwitchingProtocols)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+
+	p := NewProxy(AllowList{u.Hostname(): {}}, io.Discard)
+	p.httpPort = u.Port()
+	allowLocal(p)
+	client, _ := proxyClient(t, p)
+
+	req, err := http.NewRequest(http.MethodGet, upstream.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := offered.Load(); got != "" {
+		t.Errorf("upstream saw Upgrade %q, want none", got)
+	}
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("status = %d, want 502", resp.StatusCode)
+	}
+}
+
+func TestConnectWithPathIsBlocked(t *testing.T) {
+	p := NewProxy(AllowList{"github.com": {}}, io.Discard)
+	dials := countDials(p)
+	_, srv := proxyClient(t, p)
+
+	conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	io.WriteString(conn, "CONNECT /smuggled HTTP/1.1\r\nHost: github.com:443\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusForbidden || dials.Load() != 0 {
+		t.Errorf("status = %d, dials = %d, want 403 and 0", resp.StatusCode, dials.Load())
 	}
 }
 
